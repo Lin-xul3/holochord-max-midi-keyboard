@@ -1,0 +1,69 @@
+// EFFECTS  -  ensemble chorus, echo, space with a shimmer, limiter, volume.
+// in1/in2 = the voices, in3/in4 = send to the ensemble chorus, in5 = echo, in6/in7 = space, in8 = shimmer, in9 = tempo
+// out1/out2 = to the speakers, out3/out4 = the same before the volume control (recorder)
+Buffer tap("hc_tap");
+Buffer scope("hc_scope");                        // the last 1024 samples of the output: the string of light on the seam
+Param space(0.5); Param motion(0.3); Param volume(0.8);
+
+History lfo1(0); History spc(0.5); History mot(0.3); History vol(0);
+Delay chl(4096); Delay chr(4096);
+Delay pl(131072); Delay pr(131072); History dtime(20000); History dl1(0); History dl2(0); History dh1(0); History dh2(0);
+Delay ap1(2048); Delay ap2(2048); Delay ap3(2048); Delay ap4(2048);
+Delay z1(8192); Delay z2(8192); Delay z3(8192); Delay z4(8192); Delay z5(8192); Delay z6(8192); Delay z7(8192); Delay z8(8192);
+History l1(0); History l2(0); History l3(0); History l4(0); History l5(0); History l6(0); History l7(0); History l8(0);
+History rh1(0); History rh2(0); Delay shim(16384); History shf(0); History sw(0);
+History hpl(0); History hpr(0); History airl(0); History airr(0); History lim(1);
+History scw(0); History peakl(0);
+
+bpm = max(in9, 20); reva = in6; revb = in7; dela = in5;
+ks = 1 - exp(-1/(0.03*samplerate));
+spc = spc + (clamp(space, 0, 1) - spc)*ks; mot = mot + (clamp(motion, 0, 1) - mot)*ks; vol = vol + (clamp(volume, 0, 1) - vol)*ks;
+lfo1 = fract(lfo1 + 0.23/samplerate);
+
+// ------------------------------------------------------------------------------------------------ ensemble chorus
+cd = 0.0032*(0.5 + mot); w1 = lfo1*3; w2 = lfo1*23;
+d1 = (0.009 + cd*(0.7*sin(twopi*w1) + 0.12*sin(twopi*w2)))*samplerate; d2 = (0.009 + cd*(0.7*sin(twopi*(w1 + 0.333)) + 0.12*sin(twopi*(w2 + 0.333))))*samplerate; d3 = (0.009 + cd*(0.7*sin(twopi*(w1 + 0.667)) + 0.12*sin(twopi*(w2 + 0.667))))*samplerate;
+c1 = chl.read(d1); c2 = chl.read(d2); c3 = chr.read(d2); c4 = chr.read(d3); chl.write(in3); chr.write(in4);
+outl = in1 + 0.55*(c1 - c2 + 0.6*c4); outr = in2 + 0.55*(c4 - c3 + 0.6*c1);
+reva = reva + 0.3*(c1 - c2); revb = revb + 0.3*(c4 - c3);
+
+// ------------------------------------------------------------------------------------------------ echo, a dotted eighth, from side to side
+dtime = dtime + (clamp(0.75*60/bpm, 0.05, 1.9)*samplerate - dtime)*0.0002;
+e1 = pl.read(dtime); e2 = pr.read(dtime);
+kl = 1 - exp(-twopi*4200/samplerate); kh = 1 - exp(-twopi*260/samplerate);
+dl1 = dl1 + (e1 - dl1)*kl; dl2 = dl2 + (e2 - dl2)*kl; dh1 = dh1 + (dl1 - dh1)*kh; dh2 = dh2 + (dl2 - dh2)*kh;
+fb = 0.30 + 0.32*spc;
+pl.write(dela + (dl2 - dh2)*fb); pr.write((dl1 - dh1)*fb*1.15);
+eg = 0.25 + 0.95*spc;
+outl = outl + e1*eg*0.62; outr = outr + e2*eg*0.62; reva = reva + e1*0.35; revb = revb + e2*0.35;
+
+// ------------------------------------------------------------------------------------------------ space: diffusers, an eight-line network, an octave of shimmer
+shim.write(in8*0.5 + shf*0.42); sw = fract(sw + 1/(0.09*samplerate)); w0 = 0.09*samplerate;        // two reading heads that run at double speed
+s1 = shim.read(1 + (1 - sw)*w0); g1 = 0.5 - 0.5*cos(twopi*sw); t2 = fract(sw + 0.5); s2 = shim.read(1 + (1 - t2)*w0); shm = s1*g1 + s2*(1 - g1);
+i1 = reva + shm*0.8; i2 = revb + shm*0.8;
+rh1 = rh1 + (i1 - rh1)*(1 - exp(-twopi*160/samplerate)); rh2 = rh2 + (i2 - rh2)*(1 - exp(-twopi*160/samplerate)); i1 = i1 - rh1; i2 = i2 - rh2;
+t1 = ap1.read(347*samplerate/44100); x = i1 - 0.62*t1; ap1.write(x); i1 = t1 + 0.62*x; t1 = ap2.read(509*samplerate/44100); x = i1 - 0.62*t1; ap2.write(x); i1 = t1 + 0.62*x;
+t1 = ap3.read(389*samplerate/44100); x = i2 - 0.62*t1; ap3.write(x); i2 = t1 + 0.62*x; t1 = ap4.read(557*samplerate/44100); x = i2 - 0.62*t1; ap4.write(x); i2 = t1 + 0.62*x;
+kd = 1 - exp(-twopi*(3600 + 2600*spc)/samplerate); m1 = 7*sin(twopi*lfo1); m2 = 7*cos(twopi*lfo1);
+l1 = l1 + (z1.read(1789*samplerate/44100 + 8 + m1) - l1)*kd; l2 = l2 + (z2.read(2143*samplerate/44100 + 8 + m2) - l2)*kd; l3 = l3 + (z3.read(2503*samplerate/44100 + 8 - m1) - l3)*kd; l4 = l4 + (z4.read(2897*samplerate/44100 + 8 - m2) - l4)*kd;
+l5 = l5 + (z5.read(3251*samplerate/44100) - l5)*kd; l6 = l6 + (z6.read(3613*samplerate/44100) - l6)*kd; l7 = l7 + (z7.read(4007*samplerate/44100) - l7)*kd; l8 = l8 + (z8.read(4447*samplerate/44100) - l8)*kd;
+s1 = l1 + l2; s2 = l1 - l2; s3 = l3 + l4; s4 = l3 - l4; s5 = l5 + l6; s6 = l5 - l6; s7 = l7 + l8; s8 = l7 - l8;
+q1 = s1 + s3; q2 = s2 + s4; q3 = s1 - s3; q4 = s2 - s4; q5 = s5 + s7; q6 = s6 + s8; q7 = s5 - s7; q8 = s6 - s8;
+fbk = 0.353553*(0.80 + 0.165*spc);
+z1.write(i1 + fbk*(q1 + q5)); z2.write(i2 + fbk*(q2 + q6)); z3.write(i1 + fbk*(q3 + q7)); z4.write(i2 + fbk*(q4 + q8));
+z5.write(fbk*(q1 - q5) - i1); z6.write(fbk*(q2 - q6) - i2); z7.write(fbk*(q3 - q7) - i1); z8.write(fbk*(q4 - q8) - i2);
+wl = l1 + l3 - l5 - l7; wr = l2 + l4 - l6 - l8; shf = (wl + wr)*0.10;
+rg = 0.05 + 0.42*spc;
+outl = outl + wl*rg; outr = outr + wr*rg;
+
+// ------------------------------------------------------------------------------------------------ out: no rumble, a little air, a gentle limiter, volume
+kh = 1 - exp(-twopi*24/samplerate); hpl = hpl + (outl - hpl)*kh; hpr = hpr + (outr - hpr)*kh; outl = (outl - hpl)*0.72; outr = (outr - hpr)*0.72;
+ka = 1 - exp(-twopi*4800/samplerate); airl = airl + (outl - airl)*ka; airr = airr + (outr - airr)*ka; outl = outl + 0.5*(outl - airl); outr = outr + 0.5*(outr - airr);
+pk = max(abs(outl), abs(outr)); want = pk > 0.80 ? 0.80/pk : 1; lim = want < lim ? lim + (want - lim)*(1 - exp(-1/(0.0006*samplerate))) : lim + (want - lim)*(1 - exp(-1/(0.16*samplerate)));
+outl = outl*lim; outr = outr*lim; al = abs(outl); ar = abs(outr);
+outl = al < 0.85 ? outl : sign(outl)*(0.85 + 0.14*tanh((al - 0.85)/0.14)); outr = ar < 0.85 ? outr : sign(outr)*(0.85 + 0.14*tanh((ar - 0.85)/0.14));
+out1 = outl*vol*vol; out2 = outr*vol*vol; out3 = outl; out4 = outr;
+
+// ------------------------------------------------------------------------------------------------ for the picture
+scw = scw >= 1023 ? 0 : scw + 1; poke(scope, (outl + outr)*0.5, scw); poke(tap, scw, 132);
+peakl = max(pk*lim, peakl*exp(-1/(0.12*samplerate))); poke(tap, peakl, 133);
