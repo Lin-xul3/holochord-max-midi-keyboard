@@ -1,0 +1,5 @@
+recordings/*
+!recordings/README.md
+.DS_Store
+__pycache__/
+~$*

@@ -1,0 +1,215 @@
+<jittershader name="hc_scene">
+	<description>HOLOCHORD scene: glass keys, walls of light that carry the notes away, the planet</description>
+	<param name="tex0" type="int" default="0" />
+	<param name="tex1" type="int" default="1" />
+	<param name="tex2" type="int" default="2" />
+	<param name="tex3" type="int" default="3" />
+	<param name="tex4" type="int" default="4" />
+	<param name="uAspect" type="float" default="1.7777" />
+	<param name="uCam" type="vec4" default="35.5 3.6 2.0 0.02" />
+	<param name="uSeam" type="vec3" default="18.97 1.11 4.89" />
+	<param name="uHead" type="float" default="0.0" />
+	<param name="uSpeed" type="float" default="13.0" />
+	<param name="uTime" type="float" default="0.0" />
+	<param name="uLevel" type="float" default="0.0" />
+	<param name="uTint" type="vec3" default="0.5 0.7 1.0" />
+	<param name="uLanes" type="float" default="0.0" />
+	<param name="uTop" type="float" default="0.6" />
+	<param name="uLabel" type="float" default="1.0" />
+	<param name="uBeat" type="vec3" default="0.0 0.5 0.0" />
+	<param name="modelViewProjectionMatrix" type="mat4" state="MODELVIEW_PROJECTION_MATRIX" />
+	<param name="position" type="vec3" state="POSITION" />
+	<param name="texcoord" type="vec2" state="TEXCOORD" />
+	<language name="glsl" version="1.5">
+		<bind param="tex0" program="fp" />
+		<bind param="tex1" program="fp" />
+		<bind param="tex2" program="fp" />
+		<bind param="tex3" program="fp" />
+		<bind param="tex4" program="fp" />
+		<bind param="uAspect" program="fp" />
+		<bind param="uCam" program="fp" />
+		<bind param="uSeam" program="fp" />
+		<bind param="uHead" program="fp" />
+		<bind param="uSpeed" program="fp" />
+		<bind param="uTime" program="fp" />
+		<bind param="uLevel" program="fp" />
+		<bind param="uTint" program="fp" />
+		<bind param="uLanes" program="fp" />
+		<bind param="uTop" program="fp" />
+		<bind param="uLabel" program="fp" />
+		<bind param="uBeat" program="fp" />
+		<bind param="modelViewProjectionMatrix" program="vp" />
+		<bind param="position" program="vp" />
+		<bind param="texcoord" program="vp" />
+		<program name="vp" type="vertex">
+<![CDATA[
+#version 330 core
+in vec3 position;
+in vec2 texcoord;
+out jit_PerVertex { vec2 uv; } jit_out;
+uniform mat4 modelViewProjectionMatrix;
+void main(void) {
+	gl_Position = modelViewProjectionMatrix * vec4(position, 1.0);
+	jit_out.uv = texcoord;
+}
+]]>
+		</program>
+		<program name="fp" type="fragment">
+<![CDATA[
+#version 330 core
+in jit_PerVertex { vec2 uv; } jit_in;
+layout (location = 0) out vec4 outColor;
+uniform sampler2D tex0;
+uniform sampler2D tex1;
+uniform sampler2D tex2;
+uniform sampler2D tex3;
+uniform sampler2D tex4;
+uniform float uAspect;
+uniform vec4 uCam;
+uniform vec3 uSeam;
+uniform float uHead;
+uniform float uSpeed;
+uniform float uTime;
+uniform float uLevel;
+uniform vec3 uTint;
+uniform float uLanes;
+uniform float uTop;
+uniform float uLabel;
+uniform vec3 uBeat;
+
+// tex0 = the last 8.5 seconds: one column per note, one row per 1/60 s, value = loudness
+// tex1 = row 0: the 128 keys (travel, light, in the scale, under the pointer)   row 1: lanes that carry light (x, note, half width, 0)
+// tex2 = the hologram (for its reflection)   tex4 = letters on the keys
+// tex3 = across the keyboard: row 0 the sound wave and the colour of the seam, row 1 the colour of the air over the planet
+const float ROWS = 512.0;
+// Scriabin's colours (1910): neighbours in the circle of fifths are neighbours in the rainbow
+const vec3 HUE[12] = vec3[12](vec3(1.00, 0.10, 0.07), vec3(0.42, 0.14, 1.00), vec3(1.00, 0.70, 0.05), vec3(1.00, 0.16, 0.78), vec3(0.08, 0.78, 1.00), vec3(1.00, 0.05, 0.22),
+	vec3(0.16, 0.24, 1.00), vec3(1.00, 0.36, 0.04), vec3(0.72, 0.13, 1.00), vec3(0.16, 1.00, 0.22), vec3(1.00, 0.13, 0.46), vec3(0.08, 0.42, 1.00));
+const vec3 ICE = vec3(0.60, 0.79, 1.0);
+vec3 hue(float n) { return HUE[int(mod(n + 0.5, 12.0))]; }
+float hash(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
+float noise(vec2 p) { vec2 i = floor(p), f = p - i; f = f * f * (3.0 - 2.0 * f); return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y); }
+float fbm(vec2 p) { float a = 0.5, s = 0.0; for (int i = 0; i < 4; i++) { s += a * noise(p); p = mat2(1.6, 1.2, -1.2, 1.6) * p; a *= 0.5; } return s; }
+vec4 key(float n) { return texelFetch(tex1, ivec2(clamp(int(n + 0.5), 0, 127), 0), 0); }
+float past(float n, float age) { return texture(tex0, vec2((n + 0.5) / 128.0, fract((uHead - 0.5 - age * 60.0) / ROWS))).r; }
+
+// piano geometry: x counts white keys, C of octave o is at 7 * o; y runs along the key from the seam to the player; z is height
+const float WN[7] = float[7](0.0, 2.0, 4.0, 5.0, 7.0, 9.0, 11.0);
+const float BX[7] = float[7](0.0, -0.09, 0.09, 0.0, -0.13, 0.0, 0.13);       // black key j sits on the left border of white key j (0 and 3 do not exist)
+const float FIRST = 12.0, LAST = 63.0, BW = 0.285, BL = 0.62, BH = 0.42, GAP = 0.034;       // first and last white key (A0 .. C8); black keys: half width, length, height
+float whiteNote(float i) { return 12.0 * floor(i / 7.0) + WN[int(mod(i + 0.5, 7.0))]; }
+bool black(float j, out float x) { int k = int(mod(j + 0.5, 7.0)); x = j + BX[k]; return k != 0 && k != 3 && j > FIRST && j <= LAST; }
+
+// the keyboard along one ray, solved exactly (no marching)
+vec3 keyboard(vec3 o, vec3 d) {
+	float L = uSeam.z, s0 = -o.z / d.z, best = 1e6; vec3 B = o + d * s0, col = vec3(0.0010, 0.0014, 0.0022); float xa = (o + d * ((BH - o.z) / d.z)).x;
+	// black keys: at most two can be in the way
+	vec3 hitP = vec3(0.0); float hitN = -1.0, hitX = 0.0; int face = 0;
+	for (int c = 0; c < 2; c++) {
+		float j = floor((c == 0 ? xa : B.x) + 0.5), x; if (c == 1 && j == floor(xa + 0.5)) break; if (!black(j, x)) continue;
+		float n = whiteNote(j) - 1.0, dz = 0.20 * key(n).r; vec3 lo = vec3(x - BW, 0.0, -0.5), hi = vec3(x + BW, L * BL, BH - dz), a = (lo - o) / d, b = (hi - o) / d, mn = min(a, b), mx = max(a, b);
+		float t0 = max(mn.x, max(mn.y, mn.z)), t1 = min(mx.x, min(mx.y, mx.z)); if (t0 < t1 && t0 < best) { best = t0; hitP = o + d * t0; hitN = n; hitX = x; face = t0 == mn.x ? 1 : (t0 == mn.y ? 2 : 0); }
+	}
+	if (hitN >= 0.0 && hitP.y > 0.0) {                                                // ---- a black key
+		vec4 K = key(hitN); vec3 h = hue(hitN); float al = clamp(hitP.y / (L * BL), 0.0, 1.0), x = (hitP.x - hitX) / BW, sc = mix(0.35, 1.0, K.b), gl = K.g;
+		float side = face == 0 ? 0.0 : 1.0, e = 1.0 - abs(x), front = (1.0 - al) * L * BL;
+		vec3 c = vec3(0.0050, 0.0068, 0.0110) * sc;
+		if (face == 0) {
+			c += ICE * sc * (0.018 + 0.030 * al) * smoothstep(0.55, 0.0, abs(x + 0.15));                  // the long soft reflection
+			c += ICE * sc * 0.22 * smoothstep(0.13, 0.05, e) * smoothstep(0.0, 0.05, e) * (0.35 + 0.65 * al);   // bevel
+			c += ICE * sc * 0.30 * smoothstep(0.34, 0.30, front) * smoothstep(0.0, 0.10, front) * smoothstep(0.0, 0.2, e) * 0.6;   // sloping front
+			c += ICE * sc * 0.55 * smoothstep(0.045, 0.02, abs(front - 0.34)) * smoothstep(0.1, 0.3, e);
+			c += h * gl * (0.10 + 1.5 * pow(1.0 - al * 0.93, 2.0)) + mix(h, vec3(1.0), 0.6) * gl * 1.1 * exp(-al * 9.0) + h * gl * 0.75 * smoothstep(0.22, 0.02, e);
+		} else c += ICE * sc * 0.020 * smoothstep(-0.2, BH, hitP.z) + h * gl * 0.8;
+		c += ICE * 0.05 * K.a * (1.0 - side);
+		if (uLabel > 0.01 && face == 0) { vec2 lu = vec2(hitP.x - hitX + 0.5, (hitP.y - (L * BL - 1.36)) / 0.92); if (lu.y > 0.0 && lu.y < 1.0) c += mix(ICE * 0.55, vec3(1.0), gl) * texture(tex4, vec2((floor(hitX + 0.5) - FIRST + lu.x) / 64.0, 0.5 + lu.y * 0.5)).a * uLabel; }
+		return c;
+	}
+	// white keys
+	float i = floor(B.x); if (i < FIRST || i > LAST) return col; float n = whiteNote(i); vec4 K = key(n); float k = 0.34 * K.r / L, s = -(o.z + k * o.y) / (d.z + k * d.y); vec3 W = o + d * s;
+	float x = W.x - i, y = W.y, al = clamp(y / L, 0.0, 1.0), sc = mix(0.38, 1.0, K.b), gl = K.g; vec3 h = hue(n);
+	vec3 nb = hue(n) * gl; for (int c = -1; c <= 1; c += 2) { float m = whiteNote(i + float(c)); nb += hue(m) * key(m).g * 0.8; }
+	if (y > L || y < -0.05) return y > L ? col + nb * 0.35 * exp(-(y - L) * 7.0) : col;
+	vec2 q = vec2(min(x, 1.0 - x) - GAP, L - y); float r = 0.10, ed = q.x < r && q.y < r ? r - length(vec2(r) - q) : min(q.x, q.y);           // distance to the rounded edge
+	if (ed < 0.0) return col + nb * (0.75 * exp(-al * 1.1) + 0.12);                   // light from below comes through the gap
+	vec3 c = mix(vec3(0.030, 0.040, 0.058), vec3(0.088, 0.112, 0.150), al * al) * sc;
+	c += ICE * sc * (0.085 * exp(-al * 5.5) + 0.050 * smoothstep(0.75, 1.0, al));     // light from the seam runs into the glass
+	c += ICE * sc * 0.030 * smoothstep(0.5, 0.0, abs(x - 0.38)) * al;                 // sheen
+	c += ICE * sc * (0.26 * smoothstep(0.050, 0.030, ed) * smoothstep(0.0, 0.012, ed) + 0.05 * exp(-ed * 16.0)) * (0.30 + 0.70 * al);       // rim
+	float sh = 1.0; for (int c2 = 0; c2 < 2; c2++) { float xb; if (black(i + float(c2), xb)) { vec2 dd = vec2(abs(W.x - xb) - BW, y - L * BL); sh *= 1.0 - 0.72 * exp(-max(length(max(dd, 0.0)) + min(max(dd.x, dd.y), 0.0), 0.0) * 6.5); } }
+	c *= sh;                                                                            // shade of the black keys
+	c = c * (1.0 - 0.75 * gl) + h * gl * (0.20 + 1.25 * pow(1.0 - al * 0.90, 1.8)) + mix(h, vec3(1.0), 0.6) * gl * 1.2 * exp(-al * 11.0) + h * gl * (0.9 * smoothstep(0.075, 0.02, ed) + 0.25 * exp(-ed * 9.0));
+	c += (nb - hue(n) * gl) * 0.10 * exp(-q.x * 5.0) * (1.3 - al) + ICE * 0.045 * K.a;
+	if (uLabel > 0.01) { vec2 lu = vec2(x, (y - (L - 1.10)) / 0.92); if (lu.y > 0.0 && lu.y < 1.0) c += mix(ICE * 0.62, vec3(1.0), gl) * texture(tex4, vec2((i - FIRST + lu.x) / 64.0, lu.y * 0.5)).a * uLabel; }
+	return c;
+}
+
+void main(void) {
+	vec2 P = jit_in.uv * 2.0 - 1.0; float h = uCam.y, f = uCam.z, yh = uCam.w, Zs = uSeam.x, L = uSeam.z, sa = sin(uSeam.y), ca = cos(uSeam.y), ph = 1.0 / float(textureSize(tex2, 0).y);
+	vec3 rd = vec3(P.x * uAspect / f, (P.y - yh) / f, 1.0), ro = vec3(uCam.x, h, 0.0), col = vec3(0.0);   // rd.z = 1, so t is depth
+	float px = 2.0 * ph / f, sky = P.y - yh, X = P.x * uAspect; int lanes = int(uLanes + 0.5);              // px = size of a pixel at depth 1
+
+	// ------------------------------------------------------------------ keyboard, four samples per pixel
+	vec3 q0 = ro - vec3(0.0, 0.0, Zs), lo = vec3(q0.x, -q0.y * sa - q0.z * ca, q0.y * ca - q0.z * sa); float depth = 1e5; bool onKeys = false;
+	if (sky < -2.0 * h / Zs + 0.10) {
+		vec3 d0 = vec3(rd.x, -rd.y * sa - ca, rd.y * ca - sa), B = lo + d0 * (-lo.z / d0.z);
+		if (B.y > -0.35) {
+			vec2 e = vec2(px * 0.5); const vec2 G[4] = vec2[4](vec2(-0.25, -0.75), vec2(0.75, -0.25), vec2(-0.75, 0.25), vec2(0.25, 0.75));
+			for (int i = 0; i < 4; i++) { vec2 g = rd.xy + G[i] * e; vec3 c = keyboard(lo, vec3(g.x, -g.y * sa - ca, g.y * ca - sa)); col += c / (1.0 + max(c.r, max(c.g, c.b))); }
+			col *= 0.25; col /= max(1.0 - max(col.r, max(col.g, col.b)), 0.02); if (B.y > 0.0) { onKeys = true; depth = -lo.z / d0.z; } else col *= 0.0;
+		}
+	}
+	if (!onKeys) {
+		// -------------------------------------------------------------- sky and planet; the runway mirrors them
+		float R = 7.2, m = sky < 0.0 ? 1.0 : 0.0; vec2 S = vec2(X, abs(sky) * (1.0 - 0.06 * m)); if (m > 0.5) S.x += (noise(vec2(X * 6.0, 1.3 / max(-sky, 0.02) + uTime * 0.6)) - 0.5) * 0.06;
+		float r = length(S - vec2(0.0, 0.17 - R)) - R, bl = 1.0 - 0.55 * m;                  // height above the planet; the mirror is softer
+		vec3 au = texture(tex3, vec2(S.x / uAspect * 0.5 + 0.5, 0.75)).rgb, air = ICE * 0.42 + au * 2.2, sk = vec3(0.0009, 0.0014, 0.0028);
+		float mid = exp(-S.x * S.x * 1.1);
+		if (m < 0.5) { float nb = fbm(S * vec2(1.2, 1.9) + vec2(uTime * 0.006, 3.0)); nb = smoothstep(0.38, 0.85, nb); sk += nb * (vec3(0.005, 0.010, 0.022) + uTint * 0.040 * uLevel) * smoothstep(1.3, 0.0, S.y); }
+		if (r > 0.0) {
+			vec2 g = S * 90.0, c = floor(g); float s = hash(c); if (s > 0.970 && m < 0.5) { vec2 o = vec2(hash(c + 7.1), hash(c + 3.3)) * 0.6 + 0.2; float tw = 0.65 + 0.35 * sin(uTime * (1.0 + 3.0 * hash(c + 1.7)) + s * 90.0); sk += mix(ICE, vec3(1.0, 0.86, 0.72), hash(c + 5.5)) * tw * pow((s - 0.970) / 0.030, 5.0) * 2.0 * exp(-dot(g - c - o, g - c - o) * 26.0); }
+			sk += air * (0.62 * exp(-r * 34.0 * bl) + 0.10 * exp(-r * 7.0 * bl) + 0.020 * exp(-r * 2.2)) * (0.16 + 0.55 * mid);
+		} else {
+			float lm = 0.85 * exp(r * 75.0 * bl) + 0.11 * exp(r * 13.0); sk = sk * 0.10 + air * lm * (0.14 + 0.62 * mid);
+			if (m < 0.5) { float land = fbm(vec2(S.x * 7.0, r * 40.0) + 9.0); vec2 g = vec2(S.x * 85.0, r * 330.0), c = floor(g); float s = hash(c + 40.0); sk += vec3(1.0, 0.66, 0.34) * step(0.965, s) * smoothstep(0.42, 0.62, land) * 0.30 * exp(r * 9.0) * smoothstep(0.0, -0.03, r); }     // cities on the night side
+		}
+		col = sk;
+		if (sky < 0.0) {                                                                 // ------ the runway
+			float tf = -h / rd.y, age = (tf - Zs) / uSpeed; vec3 p = ro + rd * tf; if (tf >= Zs) {
+				float fr = mix(0.07, 0.55, pow(1.0 - clamp(-rd.y * 2.6, 0.0, 1.0), 3.0)), fog = exp(-age * 0.42), aa = px * tf; col *= fr; col += vec3(0.0010, 0.0015, 0.0026);
+				vec3 lane = vec3(0.0); float i0 = floor(p.x);                             // light on the ground: the white lane here, its neighbours, the black lanes at its borders
+				for (int c = -1; c <= 1; c++) { float i = i0 + float(c), n = whiteNote(i), l = past(n, age), d = abs(p.x - i - 0.5), a = aa * 0.8; lane += hue(n) * l * (0.42 * smoothstep(0.33 + a, 0.33 - a, d) + 0.30 * exp(-d * d * 2.2)); float x; if (black(i + 1.0, x)) { n += 1.0; l = past(n, age); d = abs(p.x - x); lane += hue(n) * l * (0.50 * smoothstep(0.17 + a, 0.17 - a, d) + 0.26 * exp(-d * d * 2.6)); } }
+				col += lane * fog * (0.25 + 0.75 * exp(-age * 1.6));
+				float ox = abs(p.x / 7.0 - floor(p.x / 7.0 + 0.5)) * 7.0; col += ICE * 0.10 * fog * smoothstep(0.012 + aa, 0.0, ox) * min(1.0, 0.03 / aa);      // a line at every C
+				if (uBeat.z > 0.0) { float b = (age - uBeat.x) / uBeat.y, bn = floor(b + 0.5), bd = abs(b - bn) * uBeat.y * uSpeed, ba = aa * tf / h; if (bn > -0.5) col += ICE * uBeat.z * 0.09 * fog * smoothstep(0.05 + ba, 0.0, bd) * min(1.0, 0.10 / ba); }
+				float ZH = 34.0; vec2 su = vec2(P.x, f * (-(h + rd.y * ZH) - h) / ZH + yh) * 0.5 + 0.5;                                   // mirror of the hologram
+				if (su.y < 1.0) { vec3 mir = vec3(0.0); float wob = 0.010 * (noise(vec2(X * 9.0, tf * 1.3 - uTime)) - 0.5); for (int i = 0; i < 5; i++) { float w = (float(i) + hash(gl_FragCoord.xy + float(i) * 3.7)) / 5.0 - 0.5; mir += texture(tex2, su + vec2(wob, w * 0.075)).rgb; } col += mir * 0.2 * fr * 1.5; }
+			}
+		}
+	}
+
+	// ------------------------------------------------------------------ walls of light: the height of a wall is the loudness of its note
+	if (P.y < uTop) {
+		vec3 wall = vec3(0.0); float ax = max(abs(rd.x), 0.0004), sg = rd.x >= 0.0 ? 1.0 : -1.0, gz = min(0.13 / ax, 1.6);
+		for (int i = 0; i < lanes; i++) {
+			vec4 q = texelFetch(tex1, ivec2(i, 1), 0); float tw = (q.x - ro.x) * sg / ax; if (tw < Zs || tw > depth) continue;
+			float age = (tw - Zs) / uSpeed, y = h + rd.y * tw, m = y < 0.0 ? 0.22 : 1.0; y = abs(y); if (age > 8.3 || y > 4.6) continue;
+			float l = past(q.y, age); if (l < 0.004) continue; float H = 4.4 * pow(l, 0.8), z = y / H, fog = exp(-age * 0.50);
+			float body = z < 1.0 ? (0.17 + 0.80 * exp(-z * 3.0)) * (1.0 - z * z * z) * (0.60 + 0.40 * noise(vec2(tw * 1.9 - uTime * uSpeed * 1.9, q.y * 7.0))) : 0.0, crest = exp(-pow((y - H) / (0.018 + px * tw * 1.2), 2.0)) * min(1.0, 0.030 / (px * tw));
+			wall += hue(q.y) * (body * (0.3 + l) * gz + crest * 0.85 * (0.25 + 0.75 * l)) * fog * m;
+		}
+		col += wall;
+	}
+
+	// ------------------------------------------------------------------ the seam: a string of light that moves with the sound
+	vec3 s = ro + rd * Zs; float ys = s.y; if (abs(ys) < 3.0) {
+		float u = (s.x - uCam.x) / 32.0 + 0.5; vec4 a = texture(tex3, vec2(clamp(u, 0.0, 1.0), 0.25)), b = texture(tex3, vec2(clamp(u + 0.004, 0.0, 1.0), 0.25));
+		float win = smoothstep(0.0, 0.16, u) * smoothstep(1.0, 0.84, u), Y = a.r * 1.3 * win, sl = (b.r - a.r) * 1.3 * win / 0.128, ds = abs(ys - Y) / sqrt(1.0 + sl * sl), ps = px * Zs; vec3 sc = ICE * 0.34 + a.gba;
+		col += sc * (1.7 * smoothstep(0.014 + ps * 0.7, 0.014 - ps * 0.7, ds) + 0.30 * exp(-ds * 12.0) + 0.055 * exp(-ds * 2.6));
+	}
+	outColor = vec4(max(col, 0.0), 1.0);
+}
+]]>
+		</program>
+	</language>
+</jittershader>

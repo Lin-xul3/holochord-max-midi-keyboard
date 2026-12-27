@@ -1,0 +1,123 @@
+<jittershader name="hc_final">
+	<description>HOLOCHORD final picture: scene + knot + glow + interface</description>
+	<param name="tex0" type="int" default="0" />
+	<param name="tex1" type="int" default="1" />
+	<param name="tex2" type="int" default="2" />
+	<param name="tex3" type="int" default="3" />
+	<param name="tex4" type="int" default="4" />
+	<param name="tex5" type="int" default="5" />
+	<param name="tex6" type="int" default="6" />
+	<param name="uTime" type="float" default="0.0" />
+	<param name="uLevel" type="float" default="0.0" />
+	<param name="uHit" type="float" default="0.0" />
+	<param name="uHud" type="float" default="1.0" />
+	<param name="uName" type="float" default="0.0" />
+	<param name="uHolo" type="vec4" default="0.5 0.725 0.215 1.7777" />
+	<param name="uChord" type="float" default="0.0" />
+	<param name="uTint" type="vec3" default="0.6 0.8 1.0" />
+	<param name="uSeamY" type="float" default="0.32" />
+	<param name="uText" type="vec4" default="26.0 367.0 400.0 96.0" />
+	<param name="uUnit" type="vec3" default="0.00078125 0.00138889 1.0" />
+	<param name="modelViewProjectionMatrix" type="mat4" state="MODELVIEW_PROJECTION_MATRIX" />
+	<param name="position" type="vec3" state="POSITION" />
+	<param name="texcoord" type="vec2" state="TEXCOORD" />
+	<language name="glsl" version="1.5">
+		<bind param="tex0" program="fp" />
+		<bind param="tex1" program="fp" />
+		<bind param="tex2" program="fp" />
+		<bind param="tex3" program="fp" />
+		<bind param="tex4" program="fp" />
+		<bind param="tex5" program="fp" />
+		<bind param="tex6" program="fp" />
+		<bind param="uTime" program="fp" />
+		<bind param="uLevel" program="fp" />
+		<bind param="uHit" program="fp" />
+		<bind param="uHud" program="fp" />
+		<bind param="uName" program="fp" />
+		<bind param="uHolo" program="fp" />
+		<bind param="uChord" program="fp" />
+		<bind param="uTint" program="fp" />
+		<bind param="uSeamY" program="fp" />
+		<bind param="uText" program="fp" />
+		<bind param="uUnit" program="fp" />
+		<bind param="modelViewProjectionMatrix" program="vp" />
+		<bind param="position" program="vp" />
+		<bind param="texcoord" program="vp" />
+		<program name="vp" type="vertex">
+<![CDATA[
+#version 330 core
+in vec3 position;
+in vec2 texcoord;
+out jit_PerVertex { vec2 uv; } jit_out;
+uniform mat4 modelViewProjectionMatrix;
+void main(void) {
+	gl_Position = modelViewProjectionMatrix * vec4(position, 1.0);
+	jit_out.uv = texcoord;
+}
+]]>
+		</program>
+		<program name="fp" type="fragment">
+<![CDATA[
+#version 330 core
+in jit_PerVertex { vec2 uv; } jit_in;
+layout (location = 0) out vec4 outColor;
+uniform sampler2D tex0;
+uniform sampler2D tex1;
+uniform sampler2D tex2;
+uniform sampler2D tex3;
+uniform sampler2D tex4;
+uniform sampler2D tex5;
+uniform sampler2D tex6;
+uniform float uTime;
+uniform float uLevel;
+uniform float uHit;
+uniform float uHud;
+uniform float uName;
+uniform vec4 uHolo;
+uniform float uChord;
+uniform vec3 uTint;
+uniform float uSeamY;
+uniform vec4 uText;
+uniform vec3 uUnit;
+
+// tex0 glow   tex1 scene   tex2 knot   tex3 interface   tex4 name of the chord   tex5 letters of the circle of fifths   tex6 state of the keys and of the twelve notes
+const vec3 HUE[12] = vec3[12](vec3(1.00, 0.10, 0.07), vec3(0.42, 0.14, 1.00), vec3(1.00, 0.70, 0.05), vec3(1.00, 0.16, 0.78), vec3(0.08, 0.78, 1.00), vec3(1.00, 0.05, 0.22),
+	vec3(0.16, 0.24, 1.00), vec3(1.00, 0.36, 0.04), vec3(0.72, 0.13, 1.00), vec3(0.16, 1.00, 0.22), vec3(1.00, 0.13, 0.46), vec3(0.08, 0.42, 1.00));
+float hash(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
+vec3 curve(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
+vec3 film(vec3 x) { x *= 0.82; float m = max(x.r, max(x.g, max(x.b, 0.0001))); return mix(curve(x), x / m * curve(vec3(m)), 0.58); }   // keeps neon colours saturated
+void main(void) {
+	vec2 uv = jit_in.uv, d = uv - 0.5; float k = (0.0007 + 0.0020 * uHit) * (0.3 + 3.2 * dot(d, d));
+	vec3 c = vec3(texture(tex1, 0.5 + d * (1.0 - k)).r, texture(tex1, uv).g, texture(tex1, 0.5 + d * (1.0 + k)).b);
+
+	// the knot is a hologram: scan lines, and a short tear when a new note arrives
+	vec2 q = uv; float line = floor(uv.y * 240.0); q.x += uHit * uHit * (hash(vec2(line * 0.13, floor(uTime * 24.0))) - 0.5) * 0.020 * step(0.72, hash(vec2(floor(line / 7.0), floor(uTime * 18.0))));
+	vec3 H = vec3(texture(tex2, q + vec2(0.0004, 0.0)).r, texture(tex2, q).g, texture(tex2, q - vec2(0.0004, 0.0)).b); c += H * (0.94 + 0.06 * sin(uv.y / uUnit.y * 1.9 - uTime * 5.0)) * 1.55;
+	// the beam that carries it, from the middle of the seam
+	vec2 a = vec2((uv.x - uHolo.x) * uHolo.w, uv.y); float z = clamp((a.y - uSeamY) / (uHolo.y - uSeamY), 0.0, 1.0), wd = mix(0.010, uHolo.z * 0.62, z);
+	float cone = smoothstep(wd, wd * 0.2, abs(a.x)) * step(uSeamY, a.y) * (1.0 - z) * (1.0 - z) * smoothstep(0.0, 0.03, a.y - uSeamY); c += mix(uTint, vec3(0.7, 0.85, 1.0), 0.35) * cone * (0.014 + 0.11 * uChord) * (0.85 + 0.15 * sin(a.y / uUnit.y * 0.9 - uTime * 14.0));
+
+	// the circle of fifths: twelve letters, lit by the notes that sound
+	vec2 o = (uv - uHolo.xy) * vec2(uHolo.w, 1.0) / uHolo.z; float r = length(o), an = atan(o.x, o.y) / 6.2831853; an = an < 0.0 ? an + 1.0 : an;
+	if (r < 1.32 && r > 0.9) {
+		float s = floor(an * 12.0 + 0.5); int pc = int(mod(s * 7.0 + 0.5, 12.0)); float l = texelFetch(tex6, ivec2(64 + pc, 1), 0).r, px = uUnit.y / uHolo.z * 0.7, f = abs(an * 12.0 - s) / 12.0 * 6.2831853 * r; vec3 h = HUE[pc];
+		float b = texture(tex5, vec2(0.5 + o.x / 2.6, 0.5 - o.y / 2.6)).a, tick = smoothstep(1.055 + px, 1.055, r) * smoothstep(1.03 - px, 1.03, r) * smoothstep(0.24, 0.235, f);
+		c += b * mix(mix(vec3(0.42, 0.56, 0.74), h, 0.35) * 0.30, mix(h, vec3(1.0), 0.35) * 2.6, smoothstep(0.02, 0.45, l)) + tick * mix(vec3(0.30, 0.42, 0.60) * 0.16, h * 1.9, smoothstep(0.02, 0.45, l));
+	}
+	c = c * 0.94 + texture(tex0, uv).rgb * (0.082 + 0.030 * uLevel);
+	c *= 1.0 - 0.42 * smoothstep(0.38, 0.88, length(d * vec2(1.05, 0.92)));
+	c = film(c);
+
+	// lettering, with a soft shade behind it
+	vec2 v = vec2(uv.x, 1.0 - uv.y); float halo = 0.0; vec2 hs = 6.5 * uUnit.xy * uUnit.z;
+	for (int i = 0; i < 12; i++) { float t = float(i) * 2.399963, s = sqrt((float(i) + 0.5) / 12.0); halo += texture(tex3, v + s * vec2(cos(t), sin(t)) * hs).a; }
+	c *= 1.0 - uHud * 0.72 * smoothstep(0.0, 0.16, halo / 12.0);
+	vec4 u = texture(tex3, v); c = c * (1.0 - u.a * uHud) + u.rgb * uHud;
+	vec2 cu = (v / uUnit.xy - uText.xy) / uText.zw; if (uName > 0.003 && cu.x > 0.0 && cu.x < 1.0 && cu.y > 0.0 && cu.y < 1.0) { vec4 t = texture(tex4, cu) * uName; c = c * (1.0 - t.a) + t.rgb * mix(vec3(1.0), uTint, 0.25); }
+	c += (hash(gl_FragCoord.xy + fract(uTime) * 97.0) - 0.5) * 0.014;
+	outColor = vec4(clamp(c, 0.0, 1.0), 1.0);
+}
+]]>
+		</program>
+	</language>
+</jittershader>
