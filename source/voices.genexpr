@@ -1,0 +1,352 @@
+// VOICES  -  keys in, sound out: note logic, arpeggio, tape and sixteen voices in one gen~. Everything that must be in time happens here, at audio rate.
+//
+//   buffer~ hc_keys     0-127 velocity of every key that is down, 128 sustain pedal, 129 pitch bend (-1..1), 130 mod wheel
+//   buffer~ hc_map      which notes a key plays: 5 places for every key, 0 = none. holochord.js fills it: scale and chords live there
+//   buffer~ hc_sounds   48 numbers for each of the 8 sounds (see sounds.js)
+//   buffer~ hc_tape     a recorded take or the demo, 4 numbers per event: time in beats, note, velocity (0 = off), sound
+//   buffer~ hc_events   every note that starts or stops: [0] = counter, from [4] on: note, velocity, time in samples, sound
+//   buffer~ hc_tap      what the picture sees: 0-127 loudness of every note, 128... state
+//   buffer~ jam_clock   beat and tempo of COLLIDER, if that patch is open too
+//
+// out1/out2 = the voices, out3/out4 = send to the ensemble chorus, out5 = echo, out6/out7 = space, out8 = shimmer, out9 = tempo  (all of it goes to effects.genexpr)
+blep(t, dt) {                                    // rounds the corners of a sawtooth so that it does not alias
+	r = 0;
+	if (t < dt) { a = t/dt; r = a + a - a*a - 1; }
+	if (t > 1 - dt) { b = (t - 1)/dt; r = b*b + b + b + 1; }
+	return r;
+}
+Buffer keys("hc_keys");
+Buffer kmap("hc_map");
+Buffer snd("hc_sounds");
+Buffer tape("hc_tape");
+Buffer events("hc_events");
+Buffer tap("hc_tap");
+Buffer jam("jam_clock");
+
+Param sound(0);                                  // sound for new notes, 0-7
+Param tempo(112);
+Param arp(0);                                    // 0 off, 1 up, 2 down, 3 up and down, 4 random
+Param steps(4);                                  // arpeggio notes per beat
+Param octaves(2);
+Param gatelen(0.6);                                 // length of an arpeggio note, part of a step
+Param hold(0);                                   // 1 = notes stay until the next chord
+Param tone(0); Param motion(0.3);
+Param tapeon(0); Param tapecount(0); Param tapelen(16);   // player for hc_tape
+Param panic(0);                                  // all notes off whenever this changes
+
+// keys and notes
+Data seen(128); Data mine(128, 5);               // last velocity of a key, notes it started
+Data held(128); Data heldv(128); Data latch(128); Data order(128);
+Data queue(512, 3); History qw(0); History qr(0);// note events on their way to the voices: note, velocity, sound (-1 = current)
+Data pool(128); Data mark(192); Data onnow(128); // arpeggio: its notes in order; notes that are switched on
+History scan(0); History pressed(0); History stamp(0); History pedal(0); History lastpanic(0);
+History beat(0); History laststep(-1); History count(0); History arpnote(0); History arpoff(0); History lastarp(0); History prevnote(0);
+History tapepos(0); History tapeidx(0); History tapewas(0);
+History jamseen(0); History jamage(100000);
+History evn(0); History clock(0);
+
+// voices
+Data vn(16); Data vv(16); Data vg(16); Data vs(16); Data va(16); Data vt(16);          // note, velocity, gate, sound, age, time since the start
+Data ea(16); Data es(16); Data fa(16); Data fs(16);                                    // envelopes: level and stage (amplitude, filter)
+Data vp(16); Data vglide(16);                                                           // current pitch
+Data ph(16, 12); Data inc(16, 12); Data f1(16, 10); Data fm(16, 12); Data c(16, 24);   // phases, increments, filter states, formant states, control values
+History tick(0); History lfo1(0); History lfo2(0); History bend(0); History wheel(0); History ton(0); History mot(0);
+
+History tapc(0);
+
+clock = clock + 1;
+
+// ------------------------------------------------------------------------------------------------ time
+bpm = tempo;
+jh = peek(jam, 0);
+if (jh != jamseen) { jamage = 0; } else { jamage = min(jamage + 1, 200000); }
+jamseen = jh;
+jamming = jamage < 0.3*samplerate && peek(jam, 5) > 0 && peek(jam, 1) > 20;
+if (jamming) { bpm = peek(jam, 1); beat = peek(jam, 2); }
+else { beat = beat + bpm/60/samplerate; }
+
+if (panic != lastpanic) {                        // everything off
+	for (i = 0; i < 128; i += 1) { poke(held, 0, i); poke(latch, 0, i); poke(onnow, 0, i); poke(seen, peek(keys, i), i); }
+	for (i = 0; i < 16; i += 1) { poke(vg, 0, i); if (peek(es, i) > 0) { poke(es, 3, i); } }
+	qr = qw; pressed = 0; arpnote = 0;
+	lastpanic = panic;
+}
+
+// ------------------------------------------------------------------------------------------------ keys: one key per sample, all 128 in 3 ms
+scan = scan >= 127 ? 0 : scan + 1;
+k = scan;
+v = peek(keys, k); was = peek(seen, k);
+ped = peek(keys, 128) > 0.4 || hold > 0;
+if (pedal > 0 && ped < 1) {                      // pedal up: let go of everything that only the pedal was holding
+	for (i = 0; i < 128; i += 1) {
+		if (peek(latch, i) > 0) {
+			poke(latch, 0, i);
+			if (peek(held, i) <= 0 && arp < 0.5) { qw = qw + 1; w = wrap(qw, 0, 512); poke(queue, i, w, 0); poke(queue, 0, w, 1); poke(queue, -1, w, 2); }
+		}
+	}
+}
+pedal = ped;
+if (v > 0 && was <= 0) {                         // ---- a key goes down
+	if (hold > 0 && pressed <= 0) {              // HOLD: the first key of a new chord lets go of the old chord
+		for (i = 0; i < 128; i += 1) {
+			if (peek(latch, i) > 0) {
+				poke(latch, 0, i);
+				if (peek(held, i) <= 0 && arp < 0.5) { qw = qw + 1; w = wrap(qw, 0, 512); poke(queue, i, w, 0); poke(queue, 0, w, 1); poke(queue, -1, w, 2); }
+			}
+		}
+	}
+	any = 0;
+	for (i = 0; i < 128; i += 1) { any = any + (peek(held, i) > 0 || peek(latch, i) > 0); }
+	if (any < 1 && arp > 0.5 && jamming < 1) { beat = -0.006*bpm/60; laststep = -1; count = 0; }   // the arpeggio starts with the first key (6 ms later, so that a chord is complete)
+	pressed = pressed + 1;
+	stamp = stamp + 1;
+	for (j = 0; j < 5; j += 1) {
+		n = peek(kmap, k*5 + j);
+		poke(mine, n, k, j);
+		if (n > 0) {
+			poke(held, peek(held, n) + 1, n); poke(heldv, v, n); poke(order, stamp + j*0.01, n);
+			if (arp < 0.5) { qw = qw + 1; w = wrap(qw, 0, 512); poke(queue, n, w, 0); poke(queue, v*(j > 0 ? 0.86 : 1), w, 1); poke(queue, -1, w, 2); }
+		}
+	}
+	poke(seen, v, k);
+}
+if (v <= 0 && was > 0) {                         // ---- a key comes up
+	pressed = max(pressed - 1, 0);
+	for (j = 0; j < 5; j += 1) {
+		n = peek(mine, k, j);
+		if (n > 0) {
+			h = max(peek(held, n) - 1, 0);
+			poke(held, h, n);
+			if (h <= 0) {
+				if (ped) { poke(latch, 1, n); }                                          // the pedal keeps it
+				else { if (arp < 0.5) { qw = qw + 1; w = wrap(qw, 0, 512); poke(queue, n, w, 0); poke(queue, 0, w, 1); poke(queue, -1, w, 2); } }
+			}
+		}
+	}
+	poke(seen, 0, k);
+}
+
+// ------------------------------------------------------------------------------------------------ arpeggio
+if ((arp > 0.5) != (lastarp > 0.5)) {            // switched on or off: silence what was sounding
+	for (i = 0; i < 128; i += 1) {
+		if (peek(onnow, i) > 0) { qw = qw + 1; w = wrap(qw, 0, 512); poke(queue, i, w, 0); poke(queue, 0, w, 1); poke(queue, -1, w, 2); }
+	}
+	arpnote = 0;
+	laststep = -1;
+}
+lastarp = arp;
+if (arp > 0.5) {
+	st = floor(beat*steps + 0.000001);
+	if (arpnote > 0 && (beat >= arpoff || beat < arpoff - 8)) { qw = qw + 1; w = wrap(qw, 0, 512); poke(queue, arpnote, w, 0); poke(queue, 0, w, 1); poke(queue, -1, w, 2); arpnote = 0; }
+	if (st != laststep) {
+		laststep = st;
+		m = 0; vmax = 0;
+		for (i = 0; i < 128; i += 1) { poke(mark, 0, i); }
+		for (i = 0; i < 128; i += 1) {
+			if (peek(held, i) > 0 || peek(latch, i) > 0) { u = peek(heldv, i); vmax = max(vmax, u); for (j = 0; j < octaves; j += 1) { poke(mark, 1, i + 12*j); } }
+		}
+		for (i = 0; i < 120; i += 1) { if (peek(mark, i) > 0) { poke(pool, i, m); m = m + 1; } }
+		if (m > 0) {
+			q = 0;
+			if (arp < 1.5) { q = wrap(count, 0, m); }
+			else if (arp < 2.5) { q = m - 1 - wrap(count, 0, m); }
+			else if (arp < 3.5) { span = max(2*m - 2, 1); q = wrap(count, 0, span); q = q >= m ? span - q : q; }
+			else { q = floor((noise()*0.5 + 0.5)*m*0.99999); if (peek(pool, q) == prevnote) { q = wrap(q + 1, 0, m); } }
+			n = peek(pool, q);
+			prevnote = n;
+			if (arpnote > 0) { qw = qw + 1; w = wrap(qw, 0, 512); poke(queue, arpnote, w, 0); poke(queue, 0, w, 1); poke(queue, -1, w, 2); }
+			accent = wrap(st, 0, steps) < 0.5 ? 1 : (wrap(st*2, 0, steps) < 0.5 ? 0.86 : 0.72);
+			qw = qw + 1; w = wrap(qw, 0, 512); poke(queue, n, w, 0); poke(queue, vmax*accent, w, 1); poke(queue, -1, w, 2);
+			arpnote = n; arpoff = beat + clamp(gatelen, 0.05, 0.98)/steps;
+			count = count + 1;
+		}
+	}
+}
+
+// ------------------------------------------------------------------------------------------------ tape: demo piece or a recorded take
+if (tapeon > 0.5 && tapewas < 0.5) { tapepos = 0; tapeidx = 0; }
+if (tapeon < 0.5 && tapewas > 0.5) {
+	for (i = 0; i < 128; i += 1) { if (peek(onnow, i) > 1.5) { qw = qw + 1; w = wrap(qw, 0, 512); poke(queue, i, w, 0); poke(queue, 0, w, 1); poke(queue, 108, w, 2); } }
+}
+tapewas = tapeon;
+if (tapeon > 0.5) {
+	if (tapeidx < tapecount && tapepos >= peek(tape, tapeidx*4)) {
+		qw = qw + 1; w = wrap(qw, 0, 512); poke(queue, peek(tape, tapeidx*4 + 1), w, 0); poke(queue, peek(tape, tapeidx*4 + 2), w, 1); poke(queue, 8 + peek(tape, tapeidx*4 + 3), w, 2);
+		tapeidx = tapeidx + 1;
+	}
+	tapepos = tapepos + bpm/60/samplerate;
+	if (tapepos >= tapelen && tapeidx >= tapecount) { tapepos = tapepos - tapelen; tapeidx = 0; }
+}
+
+// ------------------------------------------------------------------------------------------------ one note event per sample goes to a voice
+if (qr < qw) {
+	qr = qr + 1; w = wrap(qr, 0, 512);
+	n = peek(queue, w, 0); v = peek(queue, w, 1); s = peek(queue, w, 2); fromtape = s >= 8; s = s < 0 ? floor(sound + 0.5) : s - 8;
+	mono = peek(snd, s*48 + 40);
+	if (v > 0) {
+		slot = -1; best = -1;
+		for (i = 0; i < 16; i += 1) {
+			age = peek(va, i); g = peek(vg, i); note = peek(vn, i); kind = peek(vs, i); busy = peek(es, i);     // (gen~ wants no peek inside an "else if")
+			if (mono > 0.5 && kind == s && g > 0) { slot = i; best = 1000000000; }                                  // one voice, gliding
+			else if (g > 0 && note == n && kind == s && best < 500000000) { slot = i; best = 500000000; }           // the same note again
+			else if (busy < 0.5) { if (best < 100000000) { slot = i; best = 100000000; } }                          // a free voice
+			else { r = min(age/1000, 900000) + (g > 0 ? 0 : 1000000); if (r > best) { slot = i; best = r; } }        // or the oldest one, released ones first
+		}
+		legato = best > 600000000;
+		if (legato < 1) {
+			if (peek(es, slot) < 0.5) {
+				poke(ea, 0, slot);
+				for (j = 0; j < 12; j += 1) { poke(ph, (noise()*0.5 + 0.5)*(j < 8), slot, j); poke(fm, 0, slot, j); }
+				for (j = 0; j < 10; j += 1) { poke(f1, 0, slot, j); }
+			}
+			poke(fa, 0, slot); poke(es, 1, slot); poke(fs, 1, slot); poke(vt, 0, slot); poke(vp, n, slot); poke(vv, v, slot); poke(va, 0, slot);
+		}
+		poke(vn, n, slot); poke(vg, fromtape ? 2 : 1, slot); poke(vs, s, slot);
+		poke(onnow, fromtape ? 2 : 1, n);
+	} else {
+		back = 0; bestorder = -1;
+		if (mono > 0.5 && fromtape < 1) { for (i = 0; i < 128; i += 1) { if (i != n && (peek(held, i) > 0 || peek(latch, i) > 0) && peek(order, i) > bestorder) { bestorder = peek(order, i); back = i; } } }
+		for (i = 0; i < 16; i += 1) {
+			if (peek(vn, i) == n && peek(vg, i) == (fromtape ? 2 : 1) && (fromtape < 1 || s > 50 || peek(vs, i) == s)) {
+				if (back > 0) { poke(vn, back, i); }                                                    // glide back to the key that is still down
+				else { poke(vg, 0, i); poke(es, 3, i); poke(fs, 3, i); }
+			}
+		}
+		poke(onnow, 0, n);
+	}
+	evn = evn + 1; at = 1 + wrap(evn - 1, 0, 1000);
+	at = at*4; poke(events, n, at); poke(events, v, at + 1); poke(events, clock, at + 2); poke(events, s, at + 3); poke(events, evn, 0);
+}
+
+// ------------------------------------------------------------------------------------------------ slow controls
+ks = 1 - exp(-1/(0.03*samplerate)); kb = 1 - exp(-1/(0.006*samplerate));
+bend = bend + (peek(keys, 129)*2 - bend)*kb; wheel = wheel + (peek(keys, 130) - wheel)*ks;
+ton = ton + (clamp(tone, -1, 1) - ton)*ks; mot = mot + (clamp(motion, 0, 1) - mot)*ks;
+lfo1 = fract(lfo1 + 0.23/samplerate); lfo2 = fract(lfo2 + bpm/60*0.5/samplerate);
+tick = tick >= 15 ? 0 : tick + 1;
+
+// ------------------------------------------------------------------------------------------------ voices
+dryl = 0; dryr = 0; chol = 0; chor = 0; dela = 0; reva = 0; revb = 0; shin = 0;
+for (i = 0; i < 16; i += 1) {
+	stage = peek(es, i);
+	if (stage > 0.5) {
+		b = peek(vs, i)*48; g = peek(vg, i); vel = peek(vv, i); age = peek(vt, i);
+		if (tick == 0 || age < 1) {                                                                     // ---- every 16 samples: pitch, envelopes, filters
+			gl = peek(snd, b + 39); p = peek(vp, i); target = peek(vn, i);
+			p = gl > 0 ? p + (target - p)*(1 - exp(-16/(gl*samplerate))) : target; poke(vp, p, i);
+			tt = age/samplerate;
+			vib = peek(snd, b + 29)*(clamp((tt - peek(snd, b + 31))/0.5, 0, 1)*(0.55 + mot) + wheel*2.5)*0.01;
+			q = p + peek(snd, b + 47) + bend + vib*sin(twopi*(age/samplerate*peek(snd, b + 30) + i*0.13)) + peek(snd, b + 33)*exp(-tt/max(peek(snd, b + 34), 0.001)) + 0.03*sin(twopi*(lfo1 + i*0.37));
+			f = 440*pow(2, (q - 69)/12)/samplerate;
+			ns = peek(snd, b + 1); det = peek(snd, b + 2)*(1 + 0.5*mot);
+			for (j = 0; j < ns; j += 1) { x = ns > 1 ? 2*j/(ns - 1) - 1 : 0; poke(inc, min(f*pow(2, (x + 0.11*sin(j*7.1 + i))*det/1200), 0.45), i, j); }
+			poke(inc, min(f, 0.45), i, 7); poke(inc, min(f, 0.45), i, 8); poke(inc, f*peek(snd, b + 7), i, 9); poke(inc, f*peek(snd, b + 10), i, 10); poke(inc, f*0.5, i, 11);
+			// envelope speeds
+			poke(c, 1 - exp(-1/(max(peek(snd, b + 15), 0.0007)*0.6*samplerate)), i, 0); poke(c, 1 - exp(-3/(max(peek(snd, b + 16), 0.002)*samplerate)), i, 1); poke(c, 1 - exp(-4/(max(peek(snd, b + 18), 0.004)*samplerate)), i, 2);
+			poke(c, 1 - exp(-1/(max(peek(snd, b + 21), 0.0007)*0.6*samplerate)), i, 3); poke(c, 1 - exp(-3/(max(peek(snd, b + 22), 0.002)*samplerate)), i, 4); poke(c, 1 - exp(-4/(max(peek(snd, b + 24), 0.004)*samplerate)), i, 5);
+			// filter
+			wob = sin(twopi*(peek(snd, b + 43) > 0 ? age/samplerate*peek(snd, b + 43) : lfo2) + i*0.4*(peek(snd, b + 43) > 0));
+			oct = peek(snd, b + 20)*peek(fa, i)*(0.45 + 0.55*vel) + (p - 60)/12*peek(snd, b + 26) + (vel - 0.7)*peek(snd, b + 27) + wob*peek(snd, b + 42)*(0.3 + 1.4*mot) + ton*3.2;
+			fc = clamp(peek(snd, b + 19)*pow(2, oct), 25, min(18500, 0.45*samplerate));
+			w = tan(pi*fc/samplerate); r = 1/(0.62 + 6*peek(snd, b + 25)); a1 = 1/(1 + w*(w + r)); poke(c, a1, i, 6); poke(c, w*a1, i, 7); poke(c, w*w*a1, i, 8);
+			r = 1/0.60; a1 = 1/(1 + w*(w + r)); poke(c, a1, i, 9); poke(c, w*a1, i, 10); poke(c, w*w*a1, i, 11);
+			// voice formants: ah <-> oo
+			if (peek(snd, b + 32) > 0) {
+				m = clamp(0.5 + 0.5*sin(twopi*(age/samplerate*0.19 + i*0.21))*(0.4 + mot) - 0.35 + 0.3*vel, 0, 1);
+				w = tan(pi*mix(340, 760, m)/samplerate); poke(c, w, i, 12); w = tan(pi*mix(780, 1180, m)/samplerate); poke(c, w, i, 13); w = tan(pi*2750/samplerate); poke(c, w, i, 14);
+			}
+			// where it sits between the speakers, how loud it is
+			pan = clamp((p - 62)/60 + 0.16*sin(i*2.4), -0.6, 0.6); poke(c, cos((pan + 1)*pi/4), i, 15); poke(c, sin((pan + 1)*pi/4), i, 16);
+			poke(c, peek(snd, b + 35)*(0.22 + 0.78*pow(vel, 1.4)), i, 17);
+			poke(c, exp(-tt/max(peek(snd, b + 9), 0.003)), i, 18); poke(c, exp(-tt/max(peek(snd, b + 12), 0.003)), i, 19);
+			poke(c, 1 - exp(-twopi*max(peek(snd, b + 41), 8)/samplerate), i, 20);
+		}
+		// envelopes
+		a = peek(ea, i);
+		if (stage < 1.5) { a = a + (1.25 - a)*peek(c, i, 0); if (a >= 1) { a = 1; poke(es, 2, i); } }
+		else if (stage < 2.5) { a = a + (peek(snd, b + 17) - a)*peek(c, i, 1); if (a < 0.0002) { poke(es, 0, i); poke(vg, 0, i); } }
+		else { a = a - a*peek(c, i, 2); if (a < 0.0002) { poke(es, 0, i); a = 0; } }
+		poke(ea, a, i);
+		x = peek(fa, i); st2 = peek(fs, i);
+		if (st2 < 1.5) { x = x + (1.25 - x)*peek(c, i, 3); if (x >= 1) { x = 1; poke(fs, 2, i); } }
+		else if (st2 < 2.5) { x = x + (peek(snd, b + 23) - x)*peek(c, i, 4); }
+		else { x = x - x*peek(c, i, 5); }
+		poke(fa, x, i);
+
+		// oscillators
+		l = 0; r = 0;
+		lev = peek(snd, b);
+		if (lev > 0) {
+			ns = peek(snd, b + 1); wid = peek(snd, b + 45); nn = lev/sqrt(ns);
+			for (j = 0; j < ns; j += 1) {
+				dt = peek(inc, i, j); t = peek(ph, i, j) + dt; t = t >= 1 ? t - 1 : t; poke(ph, t, i, j);
+				s = (2*t - 1 - blep(t, dt))*nn; x = ns > 1 ? (2*j/(ns - 1) - 1)*wid*(j - 2*floor(j/2) > 0 ? 1 : -1) : 0;
+				l = l + s*(1 - x*0.5); r = r + s*(1 + x*0.5);
+			}
+		}
+		lev = peek(snd, b + 3);
+		if (lev > 0) {
+			dt = peek(inc, i, 7); t = peek(ph, i, 7) + dt; t = t >= 1 ? t - 1 : t; poke(ph, t, i, 7);
+			pw = clamp(peek(snd, b + 4) + peek(snd, b + 5)*sin(twopi*(lfo1*2 + i*0.23)), 0.06, 0.94);
+			s = (t < pw ? 1 : -1) + blep(t, dt); t2 = t + 1 - pw; t2 = t2 >= 1 ? t2 - 1 : t2; s = (s - blep(t2, dt))*lev; l = l + s; r = r + s;
+		}
+		lev = peek(snd, b + 6);
+		if (lev > 0) {
+			t = peek(ph, i, 9) + peek(inc, i, 9); t = t - floor(t); poke(ph, t, i, 9); t2 = peek(ph, i, 10) + peek(inc, i, 10); t2 = t2 - floor(t2); poke(ph, t2, i, 10);
+			t3 = peek(ph, i, 8) + peek(inc, i, 8); t3 = t3 - floor(t3); poke(ph, t3, i, 8);
+			bright = pow(2, ton*1.6)*(0.35 + 0.9*vel);
+			s = sin(twopi*t3 + peek(snd, b + 8)*bright*peek(c, i, 18)*sin(twopi*t) + peek(snd, b + 11)*bright*peek(c, i, 19)*sin(twopi*t2))*lev; l = l + s; r = r + s;
+		}
+		lev = peek(snd, b + 13);
+		if (lev > 0) { t = peek(ph, i, 11) + peek(inc, i, 11); t = t >= 1 ? t - 1 : t; poke(ph, t, i, 11); s = sin(twopi*t)*lev; l = l + s; r = r + s; }
+		lev = peek(snd, b + 14);
+		if (lev > 0) { s = noise()*lev; l = l + s; r = r + noise()*lev; }
+		folds = peek(snd, b + 44);
+		if (folds > 0) { d = 1 + folds*(1 + 2*peek(fa, i) + 1.5*mot); l = sin(l*d*1.3); r = sin(r*d*1.3); }
+
+		// 24 dB low-pass
+		a1 = peek(c, i, 6); a2 = peek(c, i, 7); a3 = peek(c, i, 8); b1 = peek(c, i, 9); b2 = peek(c, i, 10); b3 = peek(c, i, 11); dr = peek(snd, b + 28);
+		if (dr > 0) { l = tanh(l*(1 + dr)); r = tanh(r*(1 + dr)); }
+		y1 = peek(f1, i, 0); y2 = peek(f1, i, 1); u3 = l - y2; u1 = a1*y1 + a2*u3; u2 = y2 + a2*y1 + a3*u3; poke(f1, 2*u1 - y1, i, 0); poke(f1, 2*u2 - y2, i, 1); l = u2;
+		y1 = peek(f1, i, 2); y2 = peek(f1, i, 3); u3 = l - y2; u1 = b1*y1 + b2*u3; u2 = y2 + b2*y1 + b3*u3; poke(f1, 2*u1 - y1, i, 2); poke(f1, 2*u2 - y2, i, 3); l = u2;
+		y1 = peek(f1, i, 4); y2 = peek(f1, i, 5); u3 = r - y2; u1 = a1*y1 + a2*u3; u2 = y2 + a2*y1 + a3*u3; poke(f1, 2*u1 - y1, i, 4); poke(f1, 2*u2 - y2, i, 5); r = u2;
+		y1 = peek(f1, i, 6); y2 = peek(f1, i, 7); u3 = r - y2; u1 = b1*y1 + b2*u3; u2 = y2 + b2*y1 + b3*u3; poke(f1, 2*u1 - y1, i, 6); poke(f1, 2*u2 - y2, i, 7); r = u2;
+
+		// voice formants
+		lev = peek(snd, b + 32);
+		if (lev > 0) {
+			sl = 0; sr2 = 0;
+			for (j = 0; j < 3; j += 1) {
+				w = peek(c, i, 12 + j); kq = j == 0 ? 0.14 : (j == 1 ? 0.11 : 0.09); am = j == 0 ? 1 : (j == 1 ? 0.62 : 0.30); a1 = 1/(1 + w*(w + kq)); a2 = w*a1; a3 = w*a2;
+				y1 = peek(fm, i, j*4); y2 = peek(fm, i, j*4 + 1); u3 = l - y2; u1 = a1*y1 + a2*u3; u2 = y2 + a2*y1 + a3*u3; poke(fm, 2*u1 - y1, i, j*4); poke(fm, 2*u2 - y2, i, j*4 + 1); sl = sl + u1*kq*am*4;
+				y1 = peek(fm, i, j*4 + 2); y2 = peek(fm, i, j*4 + 3); u3 = r - y2; u1 = a1*y1 + a2*u3; u2 = y2 + a2*y1 + a3*u3; poke(fm, 2*u1 - y1, i, j*4 + 2); poke(fm, 2*u2 - y2, i, j*4 + 3); sr2 = sr2 + u1*kq*am*4;
+			}
+			l = mix(l, sl, lev); r = mix(r, sr2, lev);
+		}
+		// high-pass, amplitude
+		kh = peek(c, i, 20); y1 = peek(f1, i, 8); y1 = y1 + (l - y1)*kh; poke(f1, y1, i, 8); l = l - y1; y1 = peek(f1, i, 9); y1 = y1 + (r - y1)*kh; poke(f1, y1, i, 9); r = r - y1;
+		am = a*peek(c, i, 17); l = l*am*peek(c, i, 15)*1.414; r = r*am*peek(c, i, 16)*1.414;
+		dryl = dryl + l; dryr = dryr + r;
+		x = peek(snd, b + 36); chol = chol + l*x; chor = chor + r*x;
+		x = peek(snd, b + 37); dela = dela + (l + r)*0.5*x;
+		x = peek(snd, b + 38); reva = reva + l*x; revb = revb + r*x;
+		shin = shin + (l + r)*peek(snd, b + 46);
+		poke(vt, age + 1, i); poke(va, peek(va, i) + 1, i);
+	}
+}
+
+out1 = dryl; out2 = dryr; out3 = chol; out4 = chor; out5 = dela; out6 = reva; out7 = revb; out8 = shin; out9 = bpm;
+
+// ------------------------------------------------------------------------------------------------ for the picture
+tapc = tapc + 1;
+if (tapc >= 256) {
+	tapc = 0;
+	for (i = 0; i < 128; i += 1) { poke(mark, 0, i); }
+	for (i = 0; i < 16; i += 1) {
+		u = peek(es, i);
+		if (u > 0.5) { n = peek(vn, i); x = peek(ea, i)*(0.25 + 0.75*peek(vv, i)); y = peek(mark, n); poke(mark, x > y ? x : y, n); }
+	}
+	for (i = 0; i < 128; i += 1) { poke(tap, peek(mark, i), i); }
+	poke(tap, wrap(clock, 0, 1000000), 128); poke(tap, wrap(beat, 0, 4096), 129); poke(tap, jamming ? 1 : 0, 130); poke(tap, bpm, 131);
+	poke(tap, tapepos, 134); poke(tap, bend, 135); poke(tap, samplerate, 136); poke(tap, floor(clock/1000000), 137);
+}
